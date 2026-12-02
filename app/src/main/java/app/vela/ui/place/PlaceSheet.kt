@@ -325,6 +325,12 @@ fun PlaceSheet(
     val dim = if (dark) DimDark else DimLight
     // The saved parking spot's own sheet: car glyph beside the name, a Clear action pill.
     val isParking = place.id.startsWith("parking:")
+    val isWazeAlert = place.id.startsWith("police:") || place.id.startsWith("waze:")
+    val isPolice = place.id.startsWith("police:") || place.id.startsWith("waze:police:")
+    val isAccident = place.id.startsWith("waze:accident:")
+    val isHazard = place.id.startsWith("waze:hazard:")
+    val isClosure = place.id.startsWith("waze:road_closed:") || place.id.startsWith("waze:closure:")
+    val isJam = place.id.startsWith("waze:jam:")
     // Match by feature id too — the volatile place id can change between visits for a
     // multi-listing chain, which hid the "Edit note"/"Saved" affordances (see ListPlace.matches).
     val containingLists = lists.filter { l -> l.places.any { it.matches(place.id, place.featureId) } }
@@ -372,7 +378,7 @@ fun PlaceSheet(
     // fixed height, so a drag can't shrink it and hide the actions (user 2026-07-10). All three
     // detents equal that height, so every detent computation resolves to it and the drag can't
     // resize the sheet.
-    val singleDetent = isParking
+    val singleDetent = isParking || isWazeAlert
     // Transit stops expand FULL-SCREEN like any other place (the short-lived peek cap from earlier
     // today blocked maximizing a stop entirely - reported independently by the user and issue #71's
     // reporter within hours; with real multi-route boards the full detent has plenty to show).
@@ -826,6 +832,16 @@ fun PlaceSheet(
                         modifier = Modifier.size(26.dp).padding(end = 2.dp),
                     )
                     Spacer(Modifier.width(6.dp))
+                } else if (isWazeAlert) {
+                    when {
+                        isPolice -> app.vela.ui.PoliceBadge(modifier = Modifier.size(26.dp))
+                        isAccident -> app.vela.ui.AccidentBadge(modifier = Modifier.size(26.dp))
+                        isHazard -> app.vela.ui.HazardBadge(modifier = Modifier.size(26.dp))
+                        isClosure -> app.vela.ui.ClosureBadge(modifier = Modifier.size(26.dp))
+                        isJam -> app.vela.ui.JamBadge(modifier = Modifier.size(26.dp))
+                        else -> app.vela.ui.HazardBadge(modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
                 }
                 // A very long name (CJK businesses especially) clips at 2 lines, so a TAP toggles the
                 // full name and a LONG-PRESS copies it (issue #169). D-pad: the name is a focus stop
@@ -866,34 +882,7 @@ fun PlaceSheet(
                             )
                         },
                 )
-                // Save + Share as compact header actions (preferred look). The name has weight(1f) and
-                // wraps to 2 lines if long, so these stay put without shoving it off.
-                // The STAR is the whole save/pin menu now (quick save, lists, note, home/work) —
-                // four circled buttons crowded the header, and the overflow's items were all
-                // save-family anyway (user 2026-07-10). D-pad-first via VelaMenu (docs/dpad.md).
-                Box {
-                    HeaderCircleButton(
-                        icon = if (marked) Sym.Bookmark else Sym.BookmarkBorder,
-                        contentDescription = if (marked) stringResource(R.string.place_saved) else stringResource(R.string.place_save),
-                        tint = if (marked) MaterialTheme.colorScheme.primary else dim,
-                        bg = dim,
-                    ) { saveMenu = true }
-                    VelaMenu(expanded = saveMenu, onDismissRequest = { saveMenu = false }) {
-                        // A drawn or imported line/area: it can be deleted from its list here.
-                        if (place.id.startsWith("shape:")) item(stringResource(R.string.draw_edit)) { saveMenu = false; app.vela.ui.ShapeActions.edit?.invoke() }
-                        if (place.id.startsWith("shape:")) item(stringResource(R.string.draw_delete)) { saveMenu = false; app.vela.ui.ShapeActions.delete?.invoke() }
-                        item(stringResource(if (isSaved) R.string.place_saved else R.string.place_save)) { saveMenu = false; onToggleSave() }
-                        if (!isParking) {
-                            item(stringResource(R.string.place_save_to_list)) { saveMenu = false; showListChooser = true }
-                            if (inAnyList) item(stringResource(R.string.place_edit_note)) { saveMenu = false; showNoteEditor = true }
-                            if (inAnyList || isSaved) item(stringResource(R.string.place_choose_icon)) { saveMenu = false; onChooseIcon() }
-                            if (isSaved || inAnyList) item(stringResource(R.string.mapscreen_menu_rename)) { saveMenu = false; showSavedRename = true }
-                        }
-                        item(stringResource(R.string.place_set_as_home)) { saveMenu = false; onSetShortcut(ShortcutKind.HOME) }
-                        item(stringResource(R.string.place_set_as_work)) { saveMenu = false; onSetShortcut(ShortcutKind.WORK) }
-                    }
-                }
-                ShareIconButton(place, dim)
+                // Only the X up here: Save and Share are pills in the action row (issue #830).
                 HeaderCircleButton(Sym.Close, stringResource(R.string.place_close), dim, dim, onClick = onClose)
             }
 
@@ -1082,10 +1071,10 @@ fun PlaceSheet(
             }
             }
             }
-            // Quick-action pills FIRST — a highlighted Directions + short Call / Website, right under
-            // the identity block so Directions is reachable WITHOUT scrolling (Google's order). Save/
-            // Share live in the header; the actual phone number / website domain are tappable detail
-            // rows lower down (below the hours), out of the way of the primary action.
+            // Quick-action pills FIRST: a highlighted Directions, then Start, Call, Save, Share and
+            // Website, right under the identity block so Directions is reachable WITHOUT scrolling
+            // (Google's order). The actual phone number / website domain are tappable detail rows
+            // lower down (below the hours), out of the way of the primary action.
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1115,16 +1104,34 @@ fun PlaceSheet(
                         runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse(dialable))) }
                     }
                 }
-                // Save sits in the action row Google-style (outlined pill), alongside the save/read
-                // affordances in the header menu.
-                // Filled for a place in any list too. On one, the pill opens the list chooser, where
-                // the ticks are: a quick-save toggle would change nothing the pill shows (issue #792).
-                val savePillClick: () -> Unit = if (inAnyList) ({ showListChooser = true }) else onToggleSave
-                ActionPill(
-                    if (marked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    stringResource(if (marked) R.string.place_saved else R.string.place_save),
-                    onClick = savePillClick,
-                )
+                // Save and Share are pills here and nowhere else, Google's layout (issue #830,
+                // after #814 did the same for the route picker). Save opens the save menu: the
+                // quick save, the lists, the note, the icon, the name, Home and Work; a drawn shape
+                // adds edit and delete. Filled for a place in any list too. D-pad-first via
+                // VelaMenu (docs/dpad.md).
+                if (!isWazeAlert) {
+                    Box {
+                        ActionPill(
+                            if (marked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            stringResource(if (marked) R.string.place_saved else R.string.place_save),
+                        ) { saveMenu = true }
+                        VelaMenu(expanded = saveMenu, onDismissRequest = { saveMenu = false }) {
+                            // A drawn or imported line/area: it can be deleted from its list here.
+                            if (place.id.startsWith("shape:")) item(stringResource(R.string.draw_edit)) { saveMenu = false; app.vela.ui.ShapeActions.edit?.invoke() }
+                            if (place.id.startsWith("shape:")) item(stringResource(R.string.draw_delete)) { saveMenu = false; app.vela.ui.ShapeActions.delete?.invoke() }
+                            item(stringResource(if (isSaved) R.string.place_saved else R.string.place_save)) { saveMenu = false; onToggleSave() }
+                            if (!isParking) {
+                                item(stringResource(R.string.place_save_to_list)) { saveMenu = false; showListChooser = true }
+                                if (inAnyList) item(stringResource(R.string.place_edit_note)) { saveMenu = false; showNoteEditor = true }
+                                if (inAnyList || isSaved) item(stringResource(R.string.place_choose_icon)) { saveMenu = false; onChooseIcon() }
+                                if (isSaved || inAnyList) item(stringResource(R.string.mapscreen_menu_rename)) { saveMenu = false; showSavedRename = true }
+                            }
+                            item(stringResource(R.string.place_set_as_home)) { saveMenu = false; onSetShortcut(ShortcutKind.HOME) }
+                            item(stringResource(R.string.place_set_as_work)) { saveMenu = false; onSetShortcut(ShortcutKind.WORK) }
+                        }
+                    }
+                }
+                SharePill(place)
                 if (!app.vela.ui.HideExternalLinks.on.value) {
                     place.website?.let { site ->
                         ActionPill(Sym.Language, stringResource(R.string.place_website)) {
@@ -1266,9 +1273,9 @@ fun PlaceSheet(
             // list Google itself throws away on export, kept front and center here.
             place.savedNote?.let { note ->
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Top) {
-                    Icon(Sym.FormatQuote, contentDescription = null, tint = dim, modifier = Modifier.size(18.dp))
+                    Icon(if (isWazeAlert) Sym.Info else Sym.FormatQuote, contentDescription = null, tint = dim, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(note, style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic, color = ink)
+                    Text(note, style = MaterialTheme.typography.bodyMedium, fontStyle = if (isWazeAlert) FontStyle.Normal else FontStyle.Italic, color = ink)
                 }
             }
 
@@ -1288,7 +1295,7 @@ fun PlaceSheet(
                 HoursSection(place.hours, ink, dim, departments = if (showDepartments) place.departments else emptyList())
             } else if (showDepartments) {
                 DepartmentsSection(place.departments, ink, dim)
-            } else if (place.category != null && !place.permanentlyClosed && !isTransitStop && !resolving) {
+            } else if (place.category != null && !place.permanentlyClosed && !isTransitStop && !resolving && !isParking && !isWazeAlert) {
                 // Not while the listing is still being looked up: the map's data lacking hours
                 // says nothing about Google's, which usually has them.
                 Text(stringResource(R.string.place_hours_not_listed), style = MaterialTheme.typography.bodySmall, color = dim, modifier = Modifier.padding(top = 10.dp))
@@ -1363,34 +1370,10 @@ fun PlaceSheet(
                 }
             }
 
-            // Attribute highlights (Google-style chips) — the most useful items from About
-            // (service options, offerings, accessibility…), surfaced on the overview for
-            // quick scanning instead of being buried in the tab. Filled by the detail fetch.
-            val highlights = remember(place.about) { attributeHighlights(place.about).distinctBy { it.lowercase().trim() }.take(5) }
-            if (highlights.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    highlights.forEach { h ->
-                        Text(
-                            h,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ink,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(dim.copy(alpha = 0.12f))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            }
-
             // Popular times sit BELOW the action buttons (Google's order). Lazily
             // filled by the WebView detail fetch, so it pops in a beat after open.
             place.popularTimes?.let {
-                Spacer(Modifier.height(10.dp)) // clear air between the attribute chips and the chart
+                Spacer(Modifier.height(10.dp)) // clear air between the rows above and the chart
                 PopularTimesSection(it, ink, dim)
             }
             // While the (slow, ~10–20 s) detail fetch is in flight and popular times
@@ -1633,6 +1616,7 @@ fun DirectionsPanel(
     routes: List<Route>,
     activeRoute: Route?,
     flockOnRoute: List<Int> = emptyList(),
+    policeOnRoute: List<Int> = emptyList(),
     transit: List<TransitItinerary>,
     transitLoading: Boolean,
     modeEtas: Map<TravelMode, String> = emptyMap(),
@@ -2019,7 +2003,7 @@ fun DirectionsPanel(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         routes.forEachIndexed { i, r ->
                             val selected = r === activeRoute || (activeRoute == null && i == 0)
-                            RouteOption(r, selected, fastestEtaSeconds = fastestEta, isFastest = i == fastestIdx, dark = dark, ink = ink, dim = dim, flockCount = flockOnRoute.getOrElse(i) { 0 }) { onSelectRoute(i) }
+                            RouteOption(r, selected, fastestEtaSeconds = fastestEta, isFastest = i == fastestIdx, dark = dark, ink = ink, dim = dim, flockCount = flockOnRoute.getOrElse(i) { 0 }, policeCount = policeOnRoute.getOrElse(i) { 0 }) { onSelectRoute(i) }
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -2334,7 +2318,7 @@ private fun PickerDialog(onConfirm: () -> Unit, onDismiss: () -> Unit, content: 
  *  via, highlighted when it's the active one. The fastest carries a "Fastest" tag; each slower
  *  alternate shows how much longer it is ("+5 min") so the choice is legible at a glance. */
 @Composable
-private fun RouteOption(r: Route, selected: Boolean, fastestEtaSeconds: Double, isFastest: Boolean, dark: Boolean, ink: Color, dim: Color, flockCount: Int = 0, onClick: () -> Unit) {
+private fun RouteOption(r: Route, selected: Boolean, fastestEtaSeconds: Double, isFastest: Boolean, dark: Boolean, ink: Color, dim: Color, flockCount: Int = 0, policeCount: Int = 0, onClick: () -> Unit) {
     val etaSeconds = r.durationInTrafficSeconds ?: r.durationSeconds
     val eta = formatDuration(etaSeconds)
     val etaColor = trafficEtaColor(r) ?: ink
@@ -2409,6 +2393,18 @@ private fun RouteOption(r: Route, selected: Boolean, fastestEtaSeconds: Double, 
                         pluralStringResource(R.plurals.dir_cameras_on_route, flockCount, flockCount),
                         style = MaterialTheme.typography.labelSmall,
                         color = SheetPalette.TrafficAmber,
+                    )
+                }
+            }
+            if (policeCount > 0) {
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    app.vela.ui.PoliceBadge(modifier = Modifier.size(14.dp))
+                    Text(
+                        pluralStringResource(R.plurals.dir_police_on_route, policeCount, policeCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF1877F2),
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -2521,12 +2517,16 @@ fun TransitNavSheet(
             if (remaining.isNotEmpty()) {
                 Text(stringResource(R.string.transit_nav_next), style = MaterialTheme.typography.labelMedium, color = dim)
                 Spacer(Modifier.height(6.dp))
+                // The list takes all the room above the buttons and scrolls inside it. It used to
+                // share that room with a spacer, and a short list left the buttons floating on the
+                // one card whose list was short (issue #831).
                 Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) { remaining.forEach { TransitStepRow(it, ink, dim) } }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilledTonalButton(onClick = onBack, enabled = nav.stepIndex > 0, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.settings_back))
@@ -3824,7 +3824,9 @@ private fun PlaceTabs(
                 "Overview" -> {
                     overview()
                     if ("Reviews" in tabs && place.rating != null) {
-                        ReviewSummaryCard(place, ink, dim, onOpen = { onSelect("Reviews") })
+                        // Its Show reviews is the tap the reviews wait for (ReviewsOnTap), so the
+                        // tab opens loading them instead of asking a second time (issue #845).
+                        ReviewSummaryCard(place, ink, dim, onOpen = { onShowReviews?.invoke(); onSelect("Reviews") })
                     }
                     // The newest post only; the Updates tab has them all (Google's layout).
                     if (place.updates.isNotEmpty()) {
@@ -4406,10 +4408,10 @@ private fun ActionPill(icon: ImageVector, label: String, emphasized: Boolean = f
     }
 }
 
-/** Share action: opens a small menu — a Google Maps link, a keyless geo: pin
+/** The Share pill: opens a small menu with a Google Maps link, a keyless geo: pin
  *  (opens in any maps app, incl. Vela), raw coordinates, or just the address. */
 @Composable
-private fun ShareIconButton(place: Place, tint: Color) {
+private fun SharePill(place: Place) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     val lat = place.location.lat
@@ -4489,7 +4491,7 @@ private fun ShareIconButton(place: Place, tint: Color) {
     }
 
     Box {
-        HeaderCircleButton(Sym.Share, stringResource(R.string.place_share), tint, tint) { open = true }
+        ActionPill(Sym.Share, stringResource(R.string.place_share)) { open = true }
         VelaMenu(expanded = open, onDismissRequest = { open = false }) {
             item(stringResource(R.string.place_open_web)) { openWeb() }
             item(stringResource(R.string.place_open_other_app)) { openInOtherApp() }
@@ -4591,8 +4593,10 @@ private fun hourLabel(h: Int): String = when {
     else -> "${h - 12}p"
 }
 
-/** The handful of attribute items worth showing as overview chips — the categories users
- *  scan for first, a few items each, deduped and capped. (Full set stays in the About tab.) */
+/** The handful of attribute items worth a line on the place card under the hours (the
+ *  categories users scan for first), deduped and capped. The sheet shows no such row: its
+ *  overview carries the About sections in full, and a chip row above them showed the same
+ *  items twice (issue #832). */
 internal fun attributeHighlights(about: List<AboutSection>): List<String> {
     if (about.isEmpty()) return emptyList()
     val priority = listOf(
@@ -4625,7 +4629,8 @@ private fun upcomingHoliday(hours: List<String>, today: java.time.LocalDate): Ho
     return hours.mapNotNull { line ->
         val dot = line.lastIndexOf(" · ")
         if (dot < 0) return@mapNotNull null
-        val label = line.substring(dot + 3).trim().ifBlank { return@mapNotNull null }
+        // The parser collapses a repeated label; this catches hours kept from before it did (#838).
+        val label = app.vela.core.data.google.parse.SearchParser.dedupeHolidayLabel(line.substring(dot + 3).trim()).ifBlank { return@mapNotNull null }
         val head = line.substring(0, dot)
         val colon = head.indexOf(':')
         if (colon < 0) return@mapNotNull null
@@ -5042,7 +5047,8 @@ private fun UpdatesSection(updates: List<app.vela.core.model.PlaceUpdate>, ink: 
 /** A business or landmark listing rather than a bare address or dropped pin: an address has no
  *  category, rating or reviews, so it gets no Reviews tab and no popular-times space. */
 internal fun Place.isListing(): Boolean =
-    !category.isNullOrBlank() || rating != null || reviewCount != null || featuredReview != null
+    !id.startsWith("police:") && !id.startsWith("parking:") && !id.startsWith("shape:") &&
+    (!category.isNullOrBlank() || rating != null || reviewCount != null || featuredReview != null)
 
 /** Lay a child out wider than its parent's padding allows, by [start] and [end], so a row can run
  *  edge to edge inside a padded column. */
